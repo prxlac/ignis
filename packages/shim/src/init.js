@@ -62,6 +62,16 @@ function fetchBootstrap() {
     );
     xhr.send();
 
+    if (xhr.status === 401) {
+      // Session expired or never established. Send the user to the login page.
+      const next = encodeURIComponent(window.location.pathname + window.location.search);
+
+      window.location.href = "/login?next=" + next;
+      // Returning null here would let boot proceed and fail noisily; instead
+      // throw so the loader stops. The redirect has already navigated away.
+      throw new Error("Not authenticated; redirecting to login");
+    }
+
     if (xhr.status === 200) {
       return JSON.parse(xhr.responseText);
     }

@@ -24,6 +24,8 @@ const pluginRoutes = require("./routes/plugins");
 writeCoalescer.configure({ writeCoalesceMs: settings.get("writeCoalesceMs") });
 const { flushAll } = writeCoalescer;
 const { setupDemo, wireDemoWebSocket } = require("./demo");
+const auth = require("./auth");
+const { setupAuth, shareRoutes } = auth;
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 
@@ -88,6 +90,11 @@ app.use("/assets", express.static(path.join(__dirname, "assets")));
 // Must run BEFORE the routes are mounted. No-op when DEMO_MODE != true.
 setupDemo(app);
 
+// Multi-user auth (non-demo): attaches sessions, translates per-user vault
+// names, guards /api/* and serves the login page. No-op in demo mode or when
+// AUTH_DISABLED=true. Must run BEFORE the routes are mounted.
+setupAuth(app);
+
 app.use("/api/fs", fsRoutes);
 app.use("/api/vault", vaultRoutes);
 app.use("/api/proxy", proxyRoutes);
@@ -96,9 +103,45 @@ app.use("/api/settings", settingsRoutes);
 app.use("/api/plugins", pluginRoutes);
 app.use("/api/bootstrap", bootstrapRoutes);
 
+// Vault sharing endpoints (multi-user auth mode only).
+const shareRouter = shareRoutes(express);
+
+if (shareRouter) {
+  app.use("/api/share", shareRouter);
+}
+
 // Serve vault files for resource URLs (images, attachments, etc.)
 // Vault ID is the first path segment: /vault-files/<vault-id>/path/to/file
 app.use("/vault-files", (req, res, next) => {
+  // In multi-user auth mode, resource URLs carry the user-visible vault name;
+  // resolve it to the on-disk storage name and enforce access.
+  if (auth.isEnabled() && req.user) {
+    const parts0 = req.path.split("/").filter(Boolean);
+
+    if (parts0.length === 0) {
+      return res.status(400).json({ error: "Missing vault ID" });
+    }
+
+    const userVaultName = decodeURIComponent(parts0[0]);
+    const storageName = auth.resolveStorageNameForUser(
+      req.user.id,
+      userVaultName,
+    );
+
+    if (!storageName) {
+      return res.status(403).json({ error: "Vault not accessible" });
+    }
+
+    const vaultPath = config.getVaultPath(storageName);
+
+    if (!vaultPath) {
+      return res.status(404).json({ error: "Vault not found" });
+    }
+
+    req.url = "/" + parts0.slice(1).join("/");
+    return express.static(vaultPath)(req, res, next);
+  }
+
   // Extract vault ID from the first path segment
   const parts = req.path.split("/").filter(Boolean);
 

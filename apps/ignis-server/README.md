@@ -22,6 +22,7 @@ Ignis has **no built-in authentication** and serves plain HTTP by default. Both 
 
 If you are exposing Ignis to the internet, **you should really** put an authentication layer in front of it. Options include:
 
+- **Built-in multi-user auth** (see [Built-in authentication](#built-in-authentication) below). Username/password accounts with per-user vault isolation and optional vault sharing. On by default in non-demo mode.
 - A reverse proxy with Basic Auth (nginx, Caddy, Traefik)
 - An SSO proxy like Authelia, Authentik, or OAuth2 Proxy
 - A VPN (Tailscale, WireGuard)
@@ -33,6 +34,25 @@ Example configurations for Basic Auth and Authelia are in [`examples/`](examples
 > Do not run Ignis on a public network without auth. Anyone with the URL can read and write your vault files.
 
 Ignis also runs a cross-origin proxy (`/api/proxy`) that reaches any public host by default. It rejects private, loopback, and link-local addresses, and you can narrow it to an allowlist or disable it entirely from the proxy settings in the Ignis settings panel. A companion direct-fetch host list (same Settings > Security panel) marks hosts the browser fetches directly instead of through the proxy, for CORS-friendly hosts.
+
+## Built-in authentication
+
+Ignis ships with a built-in multi-user auth system that runs whenever `DEMO_MODE` is not `true` and `AUTH_DISABLED` is not `true`. It provides:
+
+- **Username/password accounts.** Passwords are hashed with scrypt and stored in `<DATA_ROOT>/users.json`. The first sign-in (when no users exist yet) creates an admin account automatically — there is no separate setup step.
+- **A login page.** Unauthenticated visitors are redirected to `/login`. After signing in they're sent to the app.
+- **Per-user vault isolation.** Each user's vaults are stored on disk under a user-prefixed name (`u<userId>__<vaultName>`), so two users can each have a vault called "Notes" without colliding. A user only sees vaults they own or that were shared with them.
+- **Vault sharing.** An owner can share a vault with another user (read/write access) from the Vault Manager. Shared vaults appear in the recipient's vault list marked as shared.
+- **Admin user management.** Admins can create, delete, and reset passwords for users from the **Settings → Account** tab inside Obsidian.
+
+Sessions are HttpOnly cookies that expire after 30 days (configurable via `AUTH_SESSION_TTL_MS`). Login attempts are rate-limited per IP.
+
+> [!NOTE]
+> Existing vaults on disk (created before auth was enabled) are not owned by anyone and won't appear in a user's list. To make them visible, an admin can add ownership entries to `<DATA_ROOT>/vault-permissions.json`, or recreate the vault through the UI.
+
+### Disabling auth
+
+To run without built-in auth (e.g. behind your own reverse proxy with Basic Auth), set `AUTH_DISABLED=true`. The server then behaves as it did before auth existed: no login page, no per-user isolation, all vaults visible to everyone.
 
 ## Secure context (HTTPS)
 
@@ -99,6 +119,8 @@ To build from source instead of pulling the image, clone the repo and run `docke
 | `WRITE_COALESCE_MS` | Debounce window (ms) for rapid writes. On slow filesystems (rclone, NFS, SMB), set an appropriate duration. | `0` |
 | `WS_ORIGINS` | Comma-separated allowlist of `Origin` headers accepted on the WebSocket endpoint. When unset, any origin is accepted. | unset |
 | `PROXY_ALLOW_PRIVATE_HOSTS` | Comma-separated IPs or IPv4 CIDRs the cross-origin proxy may reach despite the private-address block, for LAN services. Matched against the resolved IP. Reopens SSRF to the listed targets. | unset |
+| `AUTH_DISABLED` | When `true`, disables built-in multi-user auth (no login page, no per-user vault isolation). Use only when an external auth layer (reverse proxy) is in front of Ignis. | unset (auth enabled in non-demo mode) |
+| `AUTH_SESSION_TTL_MS` | Session lifetime in milliseconds. After this period of inactivity the user must sign in again. | `2592000000` (30 days) |
 
 Demo mode adds its own set of env vars (per-session vaults, auto-cleanup, proxy allowlist, login blocking). See [`examples/demo/`](examples/demo/) if you want to run a public demo deployment.
 

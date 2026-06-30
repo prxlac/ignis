@@ -8,6 +8,7 @@
     PenLine,
     Trash2,
     Check,
+    Share2,
   } from "lucide-svelte";
   import Modal from "../components/layout/Modal.svelte";
   import PromptDialog from "../components/layout/PromptDialog.svelte";
@@ -17,8 +18,14 @@
   import Button from "../components/input/Button.svelte";
   import ListItem from "../components/display/ListItem.svelte";
   import PopoverMenu from "../components/menu/PopoverMenu.svelte";
+  import { shareService } from "@ignis/services";
 
   export let vaultService;
+
+  // Sharing is only available in multi-user auth mode. Detected by calling
+  // /api/auth/status once on mount; hidden otherwise so demo/legacy setups
+  // keep the existing single-user UI.
+  let sharingEnabled = false;
 
   let vaults = [];
   let searchQuery = "";
@@ -32,10 +39,16 @@
   let pendingReload = false;
   let version = "";
 
-  const menuItems = [
-    { id: "rename", label: "Rename" },
-    { id: "delete", label: "Delete", danger: true },
-  ];
+  $: menuItems = sharingEnabled
+    ? [
+        { id: "rename", label: "Rename" },
+        { id: "share", label: "Share" },
+        { id: "delete", label: "Delete", danger: true },
+      ]
+    : [
+        { id: "rename", label: "Rename" },
+        { id: "delete", label: "Delete", danger: true },
+      ];
 
   let currentVaultId = vaultService.getCurrentVaultId();
 
@@ -86,8 +99,57 @@
     openMenuId = null;
     if (item.id === "rename") {
       showRenameDialog(vault);
+    } else if (item.id === "share") {
+      showShareDialog(vault);
     } else if (item.id === "delete") {
       showDeleteDialog(vault);
+    }
+  }
+
+  // --- Sharing state ---
+  let shareTarget = null;
+  let shareUsername = "";
+  let shareSharers = [];
+  let shareError = "";
+
+  async function showShareDialog(vault) {
+    shareTarget = vault;
+    shareUsername = "";
+    shareError = "";
+    activeDialog = "share";
+
+    try {
+      const res = await shareService.sharers(vault.id);
+      shareSharers = res.sharers || [];
+    } catch (e) {
+      shareSharers = [];
+    }
+  }
+
+  async function onShareConfirm() {
+    const username = shareUsername.trim();
+
+    if (!username) {
+      return;
+    }
+
+    try {
+      await shareService.share(shareTarget.id, username);
+      shareUsername = "";
+      const res = await shareService.sharers(shareTarget.id);
+      shareSharers = res.sharers || [];
+    } catch (err) {
+      shareError = err.message;
+    }
+  }
+
+  async function onUnshare(username) {
+    try {
+      await shareService.unshare(shareTarget.id, username);
+      const res = await shareService.sharers(shareTarget.id);
+      shareSharers = res.sharers || [];
+    } catch (err) {
+      shareError = err.message;
     }
   }
 
@@ -186,9 +248,21 @@
     }
   }
 
+  async function detectSharing() {
+    try {
+      const res = await fetch("/api/auth/status");
+      const data = await res.json();
+      // Sharing makes sense once at least one user is set up and auth is on.
+      sharingEnabled = !!(data && data.authenticated && !data.needsSetup);
+    } catch {
+      sharingEnabled = false;
+    }
+  }
+
   onMount(() => {
     refreshVaults();
     fetchVersion();
+    detectSharing();
   });
 </script>
 
@@ -341,6 +415,68 @@
   />
 {/if}
 
+{#if activeDialog === "share" && shareTarget}
+  <Modal
+    title={"Share \u201C" + shareTarget.name + "\u201D"}
+    width="520px"
+    on:escape={closeDialog}
+    on:close={closeDialog}
+    closeOnOverlayClick={true}
+  >
+    <svelte:fragment slot="icon">
+      <Share2 size="1.25rem" />
+    </svelte:fragment>
+
+    <div class="share-body">
+      <p class="share-hint">
+        Share this vault with another user. They'll get read and write access.
+      </p>
+
+      <div class="share-add">
+        <input
+          type="text"
+          class="share-input"
+          placeholder="Username"
+          bind:value={shareUsername}
+          on:keydown={(e) => e.key === "Enter" && onShareConfirm()}
+        />
+        <Button variant="primary" on:click={onShareConfirm}>Add</Button>
+      </div>
+
+      {#if shareError}
+        <div class="share-error">{shareError}</div>
+      {/if}
+
+      <div class="share-list">
+        <h4>Shared with</h4>
+        {#if shareSharers.length === 0}
+          <div class="share-empty">Not shared with anyone yet.</div>
+        {:else}
+          {#each shareSharers as s (s.username)}
+            <div class="share-row">
+              <span class="share-user">
+                {s.username}
+                {#if s.role === "admin"}
+                  <span class="share-role">admin</span>
+                {/if}
+              </span>
+              <Button variant="ghost" on:click={() => onUnshare(s.username)}>
+                Remove
+              </Button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </div>
+
+    <svelte:fragment slot="footer">
+      <div class="footer-right">
+        <Button variant="ghost" on:click={closeDialog}>Done</Button>
+      </div>
+    </svelte:fragment>
+  </Modal>
+{/if}
+
 <style>
   .section-header {
     display: flex;
@@ -431,5 +567,87 @@
     font-size: 0.75rem;
     color: var(--text-muted);
     user-select: none;
+  }
+
+  .share-body {
+    padding: 0 1.5rem 1rem 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+  }
+
+  .share-hint {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+
+  .share-add {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .share-input {
+    flex: 1;
+    padding: 0.5rem 0.625rem;
+    background: var(--background-secondary);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    color: var(--text-normal);
+    font-size: 0.875rem;
+    outline: none;
+  }
+
+  .share-input:focus {
+    border-color: var(--interactive-accent);
+  }
+
+  .share-error {
+    background: var(--background-modifier-error);
+    color: #fca5a5;
+    border-radius: 6px;
+    padding: 0.5rem 0.625rem;
+    font-size: 0.8125rem;
+  }
+
+  .share-list h4 {
+    margin: 0 0 0.5rem 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .share-empty {
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+    padding: 0.75rem 0;
+  }
+
+  .share-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.375rem 0;
+    border-bottom: 1px solid var(--background-modifier-border);
+  }
+
+  .share-row:last-child {
+    border-bottom: none;
+  }
+
+  .share-user {
+    font-size: 0.875rem;
+    color: var(--text-normal);
+  }
+
+  .share-role {
+    font-size: 0.6875rem;
+    color: var(--text-muted);
+    background: var(--background-modifier-border);
+    border-radius: 4px;
+    padding: 0.0625rem 0.3125rem;
+    margin-left: 0.375rem;
   }
 </style>

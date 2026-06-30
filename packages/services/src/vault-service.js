@@ -1,7 +1,26 @@
 const API_BASE = "/api/vault";
 
+// Redirect to the login page on 401 from the API. Centralised so every call
+// path (async fetch + sync XHR) stays covered.
+function redirectToLoginIfUnauthenticated(status) {
+  if (status === 401 && window.location.pathname !== "/login") {
+    const next = encodeURIComponent(
+      window.location.pathname + window.location.search,
+    );
+
+    window.location.href = "/login?next=" + next;
+    return true;
+  }
+
+  return false;
+}
+
 async function fetchJson(url, options) {
   const res = await fetch(url, options);
+
+  if (redirectToLoginIfUnauthenticated(res.status)) {
+    throw new Error("Not authenticated");
+  }
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({ error: res.statusText }));
@@ -29,6 +48,10 @@ export const vaultService = {
 
     xhr.open("GET", API_BASE + "/list", false);
     xhr.send();
+
+    if (redirectToLoginIfUnauthenticated(xhr.status)) {
+      return [];
+    }
 
     if (xhr.status === 200) {
       const list = JSON.parse(xhr.responseText);
@@ -59,6 +82,10 @@ export const vaultService = {
     xhr.open("POST", API_BASE + "/create", false);
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.send(JSON.stringify({ name }));
+
+    if (redirectToLoginIfUnauthenticated(xhr.status)) {
+      return null;
+    }
 
     if (xhr.status >= 400) {
       return null;
@@ -111,6 +138,10 @@ export const vaultService = {
     );
 
     xhr.send();
+
+    if (redirectToLoginIfUnauthenticated(xhr.status)) {
+      return false;
+    }
 
     return xhr.status < 400;
   },

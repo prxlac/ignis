@@ -1,5 +1,6 @@
 import * as generalTab from "./general-tab.js";
 import * as serverPluginsTab from "./server-plugins-tab.js";
+import * as accountTab from "./account-tab.js";
 import { createNavEl, createTab, createGroup } from "./settings-ui.js";
 import {
   allIgnisNavEls,
@@ -93,6 +94,7 @@ function injectIgnisSettings(setting, app, plugin) {
 
   const tabs = [
     createTab("ignis-general", "General", generalTab.display, app, "flame"),
+    createTab("ignis-account", "Account", accountTab.display, app, "user"),
     createTab(
       "ignis-core-plugins",
       "Core plugins",

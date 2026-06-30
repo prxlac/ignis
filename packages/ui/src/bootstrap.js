@@ -10,6 +10,16 @@ function showVaultManager() {
   });
 }
 
+function showUserManagement() {
+  if (document.querySelector(".user-management-overlay")) return;
+
+  const dialog = new window.IgnisUI.UserManagement({
+    target: document.body,
+  });
+
+  dialog.$on("close", () => dialog.$destroy());
+}
+
 function showMessageDialog(title, message) {
   return new Promise((resolve) => {
     const dialog = new window.IgnisUI.MessageDialog({
@@ -71,6 +81,7 @@ function showPromptDialog(
 if (typeof window !== "undefined" && window.__ignis_registerUI) {
   window.__ignis_registerUI({
     showVaultManager,
+    showUserManagement,
     showMessageDialog,
     showConfirmDialog,
     showPromptDialog,

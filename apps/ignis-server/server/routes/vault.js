@@ -4,6 +4,9 @@ const config = require("../config");
 const path = require("path");
 const bootstrapRoutes = require("./bootstrap");
 const { sanitizeError } = require("@ignis/server-core");
+const { isEnabled: authEnabled } = require("../auth");
+const { makeStorageName } = require("../auth/vault-access");
+const vaultPerms = require("../vault-permissions");
 
 const router = express.Router();
 
@@ -24,6 +27,33 @@ function isValidVaultName(name) {
   }
 
   return !WINDOWS_RESERVED.test(name);
+}
+
+// Resolve the on-disk name to use for a create/rename. In multi-user mode this
+// namespaces the vault under the user's prefix; in demo mode req.body.name is
+// already a storage name (demo prefix), and with no user it's used as-is.
+function storageNameForCreate(req, userVaultName) {
+  if (authEnabled() && req.user) {
+    return makeStorageName(req.user.id, userVaultName);
+  }
+
+  return userVaultName;
+}
+
+// Enforce that the current user can modify the given storage-named vault.
+function ensureCanWrite(req, res, storageName) {
+  if (!authEnabled() || !req.user) {
+    return true;
+  }
+
+  if (!vaultPerms.canWrite(storageName, req.user.id)) {
+    res
+      .status(403)
+      .json({ error: "You do not have permission to modify this vault" });
+    return false;
+  }
+
+  return true;
 }
 
 // GET /api/vault/list - returns all discovered vaults (re-scans on each call)
@@ -65,7 +95,8 @@ router.post("/create", async (req, res) => {
     return res.status(400).json({ error: "Invalid vault name" });
   }
 
-  const vaultPath = path.join(config.vaultRoot, name);
+  const storageName = storageNameForCreate(req, name);
+  const vaultPath = path.join(config.vaultRoot, storageName);
 
   try {
     await fs.promises.mkdir(vaultPath, { recursive: false });
@@ -73,10 +104,14 @@ router.post("/create", async (req, res) => {
       recursive: false,
     });
 
-    config.refreshVaults();
-    bootstrapRoutes.invalidateVault(name);
+    if (authEnabled() && req.user) {
+      vaultPerms.registerVault(storageName, req.user.id);
+    }
 
-    res.json({ ok: true, id: name, path: vaultPath });
+    config.refreshVaults();
+    bootstrapRoutes.invalidateVault(storageName);
+
+    res.json({ ok: true, id: storageName, path: vaultPath });
   } catch (e) {
     if (e.code === "EEXIST") {
       return res.status(409).json({ error: "Vault already exists" });
@@ -101,16 +136,32 @@ router.post("/rename", async (req, res) => {
     return res.status(404).json({ error: "Vault not found" });
   }
 
-  const newPath = path.join(config.vaultRoot, newName);
+  if (!ensureCanWrite(req, res, vaultId)) {
+    return;
+  }
+
+  // Only the owner may rename; shared users can't rename someone else's vault.
+  if (authEnabled() && req.user && !vaultPerms.isOwner(vaultId, req.user.id)) {
+    return res
+      .status(403)
+      .json({ error: "Only the owner can rename this vault" });
+  }
+
+  const newStorageName = storageNameForCreate(req, newName);
+  const newPath = path.join(config.vaultRoot, newStorageName);
 
   try {
     await fs.promises.rename(vaultPath, newPath);
 
+    if (authEnabled() && req.user) {
+      vaultPerms.renameVault(vaultId, newStorageName);
+    }
+
     config.refreshVaults();
     bootstrapRoutes.invalidateVault(vaultId);
-    bootstrapRoutes.invalidateVault(newName);
+    bootstrapRoutes.invalidateVault(newStorageName);
 
-    res.json({ ok: true, id: newName, path: newPath });
+    res.json({ ok: true, id: newStorageName, path: newPath });
   } catch (e) {
     if (e.code === "ENOTEMPTY" || e.code === "EEXIST") {
       return res
@@ -131,8 +182,23 @@ router.delete("/remove", async (req, res) => {
     return res.status(404).json({ error: "Vault not found" });
   }
 
+  if (!ensureCanWrite(req, res, vaultId)) {
+    return;
+  }
+
+  // Only the owner may delete a vault; shared users must unshare, not delete.
+  if (authEnabled() && req.user && !vaultPerms.isOwner(vaultId, req.user.id)) {
+    return res
+      .status(403)
+      .json({ error: "Only the owner can delete this vault" });
+  }
+
   try {
     await fs.promises.rm(vaultPath, { recursive: true });
+
+    if (authEnabled() && req.user) {
+      vaultPerms.unregisterVault(vaultId);
+    }
 
     config.refreshVaults();
     bootstrapRoutes.invalidateVault(vaultId);

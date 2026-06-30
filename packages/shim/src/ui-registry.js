@@ -20,6 +20,7 @@ function proxy(name) {
 }
 
 export const showVaultManager = proxy("showVaultManager");
+export const showUserManagement = proxy("showUserManagement");
 export const showMessageDialog = proxy("showMessageDialog");
 export const showConfirmDialog = proxy("showConfirmDialog");
 export const showPromptDialog = proxy("showPromptDialog");
